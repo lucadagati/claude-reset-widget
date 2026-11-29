@@ -242,7 +242,7 @@ On Linux servers the switch also works **inside an already running conversation*
 
 - History and user config are shared: `projects`, `settings.json`, `CLAUDE.md`, `commands`, `agents`, `skills`, `hooks` are symlinked from the default `~/.claude`, so conversations are visible whichever account is active.
 - **Token refresh.** When Claude refreshes tokens it replaces the symlink with a regular file, which would leave the account's own file with a rotated-away (invalid) refresh token. `claude-switch-remote sync` (run before every switch, and every minute by Buongiorno when installed) copies the fresh tokens back to the account file and restores the symlink, so each account always has exactly one valid login.
-- macOS keeps credentials in the Keychain, not in a file, so live switching is **not available for a local VS Code on a Mac**.
+- **macOS:** credentials are in the Keychain, so `claude-switch` does the same with Keychain items: VS Code is pointed once at `~/.claude-live`, and each switch copies the chosen account's item into the live item (`Claude Code-credentials-<sha256(dir)[:8]>`), which running sessions re-read. Refreshed tokens are copied back by `claude-switch sync` (run by the widget every 30 s). A session started before the first switch needs a window reload once.
 
 ### Which account is this session using? (bilingual banner)
 

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """claude-switch: cambia l'account Claude usato dall'estensione VS Code.
   claude-switch list            elenca gli account e quello attivo
-  claude-switch <nome>          attiva l'account in VS Code
+  claude-switch <nome>          attiva l'account in VS Code (anche nelle sessioni gia' aperte)
+  claude-switch sync            salva nell'account i token rinnovati dalle sessioni
   claude-switch login <nome>    login una tantum per l'account (poi non serve piu')
 """
-import json, os, sys, glob, subprocess, shutil
+import json, os, sys, glob, subprocess, shutil, hashlib, getpass
 HOME = os.path.expanduser("~")
 ACC = os.path.join(HOME, "ClaudeResetWidget", "accounts.json")
 SET = os.path.join(HOME, "Library/Application Support/Code/User/settings.json")
 VAR = "CLAUDE_CONFIG_DIR"
+LIVE = HOME + "/.claude-live"
+SHARED = ["projects", "settings.json", "CLAUDE.md", "commands", "agents", "skills", "hooks"]
 
 def accounts():
     out = {}
@@ -26,28 +29,75 @@ def load():
     try: return json.load(open(SET))
     except Exception as e: sys.exit(f"settings.json di VS Code non leggibile ({e}); non modifico nulla.")
 
+# ---- Live switching on macOS: credentials live in the Keychain, one item per config dir ----
+# Service name = "Claude Code-credentials" (default ~/.claude) or "...-<sha256(dir)[:8]>". VS Code is pointed once at
+# ~/.claude-live; switching copies the chosen account's Keychain item into the live item, which running sessions re-read.
+def svc(d):
+    return "Claude Code-credentials" + ("-" + hashlib.sha256(d.encode()).hexdigest()[:8] if d else "")
+def kc_get(service):
+    r = subprocess.run(["security", "find-generic-password", "-s", service, "-w"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+def kc_set(service, data):
+    r = subprocess.run(["security", "add-generic-password", "-U", "-s", service, "-a", getpass.getuser(), "-w", data], capture_output=True, text=True)
+    if r.returncode: sys.exit(f"Keychain write failed ({service}): {r.stderr.strip()}")
+def live_current():
+    try: return open(LIVE + "/.current").read().strip()
+    except OSError: return None
+def sync(acc):
+    """Tokens refreshed by a running session (live item) -> back to the account's own item, so each keeps one valid login."""
+    cur = live_current()
+    if not cur or cur not in acc: return
+    live, own = kc_get(svc(LIVE)), kc_get(svc(acc[cur]))
+    if live and live != own:
+        kc_set(svc(acc[cur]), live); print(f"sync: refreshed tokens saved back to '{cur}'")
+def atomic_write(path, data):
+    tmp = path + ".tmp"; fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f: f.write(data)
+    os.replace(tmp, path)
+def use_live(name, acc):
+    d = acc[name]; tok = kc_get(svc(d))
+    if not tok: sys.exit(f"{name}: non ancora autenticato. Esegui: claude-switch login {name}")
+    os.makedirs(LIVE, mode=0o700, exist_ok=True)
+    for n in SHARED:
+        src, dst = HOME + "/.claude/" + n, LIVE + "/" + n
+        if os.path.exists(src) and not os.path.lexists(dst): os.symlink(src, dst)
+    sync(acc)
+    tok = kc_get(svc(d))                      # re-read: sync may have refreshed it
+    kc_set(svc(LIVE), tok)
+    info = lambda p: json.load(open(p)) if os.path.exists(p) else {}
+    try: li = info(LIVE + "/.claude.json")
+    except Exception: li = {}
+    try: ai = info((d + "/.claude.json") if d else HOME + "/.claude.json")
+    except Exception: ai = {}
+    for k in ("oauthAccount", "userID"):
+        if k in ai: li[k] = ai[k]
+    li["hasCompletedOnboarding"] = True
+    atomic_write(LIVE + "/.claude.json", json.dumps(li))
+    atomic_write(LIVE + "/.current", name + "\n")
+
 def claude_bin():
     c = sorted(glob.glob(HOME + "/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"))
     return shutil.which("claude") or (c[-1] if c else sys.exit("binario claude non trovato"))
 
 acc = accounts(); cmd = sys.argv[1:] or ["list"]
 if cmd[0] == "list":
+    lc = live_current()
     cur = current(load())
-    for n, d in acc.items(): print(("* " if d == cur else "  ") + n)
+    for n, d in acc.items(): print(("* " if (n == lc if lc and cur == LIVE else d == cur) else "  ") + n)
 elif cmd[0] == "login" and len(cmd) == 2 and cmd[1] in acc:
     env = dict(os.environ)
     if acc[cmd[1]]: os.makedirs(acc[cmd[1]], exist_ok=True); env[VAR] = acc[cmd[1]]
     else: env.pop(VAR, None)
     sys.exit(subprocess.call([claude_bin(), "auth", "login"], env=env, cwd="/tmp"))
+elif cmd[0] == "sync":
+    sync(acc)
 elif cmd[0] in acc:
     s = load(); d = acc[cmd[0]]
-    if d and not os.path.isdir(d): sys.exit(f"{cmd[0]}: non ancora autenticato. Esegui: claude-switch login {cmd[0]}")
+    use_live(cmd[0], acc)
     shutil.copy(SET, SET + ".bak")
-    ev = [e for e in s.get("claudeCode.environmentVariables", []) if e.get("name") != VAR]
-    if d: ev.append({"name": VAR, "value": d})
-    if ev: s["claudeCode.environmentVariables"] = ev
-    else: s.pop("claudeCode.environmentVariables", None)
+    ev = [e for e in s.get("claudeCode.environmentVariables", []) if e.get("name") != VAR] + [{"name": VAR, "value": LIVE}]
+    s["claudeCode.environmentVariables"] = ev
     json.dump(s, open(SET, "w"), indent=4)
-    print(f"VS Code ora usa: {cmd[0]}  (apri una nuova conversazione o ricarica la finestra)")
+    print(f"Account attivo: {cmd[0]}  (le sessioni aperte lo usano dalla prossima richiesta; la prima volta ricarica la finestra VS Code)")
 else:
     sys.exit(__doc__)
