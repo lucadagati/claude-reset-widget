@@ -227,7 +227,7 @@ An account switch changes **which credentials the Claude process of the VS Code 
 |---|---|---|---|
 | **Linux server** (VS Code Remote-SSH), after *live mode* is enabled | files | **follows the switch** on its next request | uses the new account |
 | **Linux server**, process started *before* live mode was enabled | files | keeps its old account | the extension may **reuse the same process**, so reload the window once (see below) |
-| **macOS** (local VS Code on a Mac) | Keychain | **does not follow**: the account is fixed when the process starts | uses the account selected **at that moment** |
+| **macOS** (local VS Code on a Mac) | Keychain | **follows the switch** on its next request, after one window reload following the first switch (see *Live switching* below) | uses the new account |
 
 Practical rules:
 
@@ -242,7 +242,7 @@ On Linux servers the switch also works **inside an already running conversation*
 
 - History and user config are shared: `projects`, `settings.json`, `CLAUDE.md`, `commands`, `agents`, `skills`, `hooks` are symlinked from the default `~/.claude`, so conversations are visible whichever account is active.
 - **Token refresh.** When Claude refreshes tokens it replaces the symlink with a regular file, which would leave the account's own file with a rotated-away (invalid) refresh token. `claude-switch-remote sync` (run before every switch, and every minute by Buongiorno when installed) copies the fresh tokens back to the account file and restores the symlink, so each account always has exactly one valid login.
-- **macOS:** credentials are in the Keychain, so `claude-switch` does the same with Keychain items: VS Code is pointed once at `~/.claude-live`, and each switch copies the chosen account's item into the live item (`Claude Code-credentials-<sha256(dir)[:8]>`), which running sessions re-read. Refreshed tokens are copied back by `claude-switch sync` (run by the widget every 30 s). A session started before the first switch needs a window reload once.
+- **macOS:** credentials are in the Keychain, so `claude-switch` does the same with Keychain items: VS Code is pointed once at `~/.claude-live`, and each switch copies the chosen account's item into the live item (`Claude Code-credentials-<sha256(dir)[:8]>`), which running sessions re-read. Refreshed tokens are copied back by `claude-switch sync` (run by the widget every 30 s). A session started before the first switch needs a window reload once. Run the switch from the widget or a local Terminal: over SSH the login Keychain is usually not readable, and `claude-switch` then reports the account as not authenticated.
 
 ### Which account is this session using? (bilingual banner)
 
@@ -308,7 +308,7 @@ launchctl load ~/Library/LaunchAgents/com.user.claudeResetWidget.plist
 
 The widget re-reads `accounts.json` every 30 s, so edits apply without a restart.
 
-> If `swiftc` fails with "this SDK is not supported by the compiler", your command-line tools and SDK are out of sync; update the tools, or compile on another Mac and copy the binary (an x86_64 binary runs on Apple Silicon through Rosetta 2).
+> If `swiftc` fails with "this SDK is not supported by the compiler", your command-line tools and SDK are out of sync; update the tools, or compile on another Mac and copy the binary (an x86_64 binary runs on Apple Silicon through Rosetta 2, or cross-compile with `swiftc -O -target arm64-apple-macos12 main.swift -o ClaudeResetWidget`).
 
 ### 2. Server timer (Linux + systemd, as root)
 
