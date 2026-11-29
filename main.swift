@@ -238,6 +238,16 @@ class App: NSObject, NSApplicationDelegate {
         }
     }
 
+    // Salva nell'account i token rinnovati da una sessione live (Keychain), cosi' ogni account ha un solo login valido
+    func syncTokens() {
+        let script = NSString(string: "~/ClaudeResetWidget/claude-switch").expandingTildeInPath
+        DispatchQueue.global().async {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: script); p.arguments = ["sync"]
+            p.standardOutput = Pipe(); p.standardError = Pipe()
+            try? p.run(); p.waitUntilExit()
+        }
+    }
+
     var remoteList: [(String, Bool)] = []
     func fetchRemote() {
         guard let srv = remoteServer() else { return }
@@ -318,15 +328,18 @@ class App: NSObject, NSApplicationDelegate {
     }
 
     func refresh(fetch: Bool = true) {
-        if fetch { fetchRemote(); fetchUsage(); fetchTailscale() }
+        if fetch { fetchRemote(); fetchUsage(); fetchTailscale(); syncTokens() }
         let now = Date()
         var activeName: String? = nil
         if remoteServer() != nil { activeName = remoteList.first { $0.1 }?.0 }
         else {
             let cur = currentVSCodeDir()
-            activeName = loadAccounts().first { a in
+            if cur == NSString(string: "~/.claude-live").expandingTildeInPath,
+               let n = try? String(contentsOfFile: cur! + "/.current", encoding: .utf8) {
+                activeName = n.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else { activeName = loadAccounts().first { a in
                 let d = a.configDir.map { NSString(string: $0).expandingTildeInPath }
-                return d == cur }?.name
+                return d == cur }?.name }
         }
         let rows = loadAccounts().map { ($0, nextReset($0.anchor, now: now)) }.sorted { $0.1 < $1.1 }
         let m = NSMenu()
@@ -378,7 +391,6 @@ class App: NSObject, NSApplicationDelegate {
             sp.submenu = sm; m.addItem(sp)
         }
         // Selettore account per VS Code
-        let cur = currentVSCodeDir()
         let sub = NSMenu()
         if remoteServer() != nil {
             for (n, on) in remoteList {
@@ -392,7 +404,7 @@ class App: NSObject, NSApplicationDelegate {
             let ready = dir == nil || FileManager.default.fileExists(atPath: dir!)
             let it = NSMenuItem(title: ready ? a.name : "\(a.name)  (login necessario)", action: #selector(switchAccount(_:)), keyEquivalent: "")
             it.target = self; it.representedObject = a.name
-            it.state = (dir == cur) ? .on : .off
+            it.state = (a.name == activeName) ? .on : .off
             sub.addItem(it)
         }
         }
