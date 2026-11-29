@@ -108,7 +108,6 @@ class CardView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let W = bounds.width
         if hover {
             NSColor.labelColor.withAlphaComponent(0.08).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 8, yRadius: 8).fill()
@@ -212,7 +211,13 @@ class App: NSObject, NSApplicationDelegate {
     func fetchUsage() {
         guard let srv = usageServer() else { return }
         DispatchQueue.global().async { [weak self] in
-            guard let out = sshRun(srv, "grep -H '' /var/lib/buongiorno/usage/*.json") else { return }
+            guard let out = sshRun(srv, "grep -H '' /var/lib/buongiorno/usage/*.json") else {
+                DispatchQueue.main.async {      // server non raggiungibile: non mostrare dati vecchi come attuali
+                    guard let s = self, usageServer()?.name == srv.name, !s.usage.isEmpty else { return }
+                    s.usage = [:]; s.refresh(fetch: false)
+                }
+                return
+            }
             var res: [String: Usage] = [:]
             for line in out.split(separator: "\n") {
                 guard let c = line.firstIndex(of: ":") else { continue }
@@ -332,7 +337,7 @@ class App: NSObject, NSApplicationDelegate {
             let u = usage[a.name]
             var card = Card(name: a.name, weekLeft: left, weekDate: df.string(from: reset), weekUsed: 1 - left / week,
                             isActive: a.name == activeName, weekUtil: nil, winUtil: nil, winLeft: nil, winClock: nil, winOpen: false)
-            if let u = u {
+            if let u = u, now.timeIntervalSince(u.updated) < 900 {      // dato più vecchio di 15 min = scaduto
                 if let wr = u.weekReset, wr > now { card.weekUtil = u.weekUtil }
                 if let fr = u.fiveReset, fr > now { card.winUtil = u.fiveUtil }
             }
@@ -436,17 +441,19 @@ class App: NSObject, NSApplicationDelegate {
     @objc func switchAccount(_ s: NSMenuItem) {
         guard let name = s.representedObject as? String else { return }
         let script = NSString(string: "~/ClaudeResetWidget/claude-switch").expandingTildeInPath
-        let p = Process(); p.executableURL = URL(fileURLWithPath: script); p.arguments = [name]
-        let pipe = Pipe(); p.standardError = pipe; p.standardOutput = pipe
-        try? p.run(); p.waitUntilExit()
-        if p.terminationStatus != 0 {
-            // non ancora autenticato: apre Terminal per il login una tantum
-            let cmd = "\(script) login \(name)"
-            let osa = "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"\(cmd)\""
-            let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); o.arguments = ["-e", osa]
-            try? o.run()
+        DispatchQueue.global().async { [weak self] in
+            let p = Process(); p.executableURL = URL(fileURLWithPath: script); p.arguments = [name]
+            let pipe = Pipe(); p.standardError = pipe; p.standardOutput = pipe
+            try? p.run(); _ = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+            if p.terminationStatus != 0 {
+                // non ancora autenticato: apre Terminal per il login una tantum
+                let cmd = "\(script) login \(name)"
+                let osa = "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"\(cmd)\""
+                let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); o.arguments = ["-e", osa]
+                try? o.run()
+            }
+            DispatchQueue.main.async { self?.refresh() }
         }
-        refresh()
     }
 
     // Quit the Claude app (if running) and reopen it with the profile of the given account.
