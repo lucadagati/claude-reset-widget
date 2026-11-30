@@ -478,3 +478,5 @@ docs/                      Screenshots used by this README
 ```
 
 The renderer reuses `main.swift` (everything before the app bootstrap) and `tools/harness.swift`, so the images always match the actual UI.
+
+**Login from the widget:** *Account VS Code → Login account…* opens Terminal and runs `claude-switch login <name>` (on the selected server through `ssh -t` when remote switching is on). Use it when an account is missing or `claude-switch check` shows that its Keychain token belongs to another account. On a Mac server, do the login in a Terminal on that Mac (the Keychain is locked over SSH).

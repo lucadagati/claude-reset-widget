@@ -425,6 +425,15 @@ class App: NSObject, NSApplicationDelegate {
             sub.addItem(it)
         }
         }
+        // Login (o nuovo login) di un account: apre Terminal con il comando giusto, locale o sul server selezionato
+        sub.addItem(.separator())
+        let loginSub = NSMenu()
+        let loginNames: [String] = remoteServer() != nil ? remoteList.map { $0.0 } : loadAccounts().map { $0.name }
+        for n in loginNames {
+            let it = NSMenuItem(title: n, action: #selector(loginAccount(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = n; loginSub.addItem(it)
+        }
+        let loginParent = NSMenuItem(title: "Login account…", action: nil, keyEquivalent: ""); loginParent.submenu = loginSub; sub.addItem(loginParent)
         let parent = NSMenuItem(title: remoteServer() != nil ? "Account Claude sul server" : "Account VS Code", action: nil, keyEquivalent: "")
         parent.submenu = sub; m.addItem(parent)
         // App Claude (profilo per account)
@@ -465,6 +474,22 @@ class App: NSObject, NSApplicationDelegate {
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let ev = j["claudeCode.environmentVariables"] as? [[String: String]] else { return nil }
         return ev.first { $0["name"] == "CLAUDE_CONFIG_DIR" }?["value"]
+    }
+
+    // Apre Terminal ed esegue il login una tantum dell'account (sul server selezionato via ssh -t, se e' uno switch remoto)
+    @objc func loginAccount(_ s: NSMenuItem) {
+        guard let name = s.representedObject as? String else { return }
+        var cmd: String
+        if let srv = remoteServer() {
+            let key = srv.key.map { "-i \(NSString(string: $0).expandingTildeInPath) " } ?? ""
+            cmd = "ssh -t \(key)\((srv.user.map { $0 + "@" } ?? ""))\(srv.host) '\(switchCmd(srv, "login \(name)"))'"
+        } else {
+            cmd = "\(NSString(string: "~/ClaudeResetWidget/claude-switch").expandingTildeInPath) login \(name)"
+        }
+        let esc = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        o.arguments = ["-e", "tell application \"Terminal\" to activate", "-e", "tell application \"Terminal\" to do script \"\(esc)\""]
+        try? o.run()
     }
 
     @objc func switchAccount(_ s: NSMenuItem) {
