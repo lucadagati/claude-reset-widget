@@ -46,13 +46,34 @@ def kc_set(service, data):
 def live_current():
     try: return open(LIVE + "/.current").read().strip()
     except OSError: return None
+def owner_email(tok):
+    """E-mail of the account a Keychain credential belongs to (OAuth profile endpoint); None if it cannot be told."""
+    import urllib.request
+    try:
+        t = json.loads(tok)["claudeAiOauth"]["accessToken"]
+        r = urllib.request.Request("https://api.anthropic.com/api/oauth/profile", headers={"Authorization": "Bearer " + t, "anthropic-beta": "oauth-2025-04-20"})
+        return json.load(urllib.request.urlopen(r, timeout=10)).get("account", {}).get("email")
+    except Exception: return None
+def account_email(d):
+    try: return json.load(open((d + "/.claude.json") if d else HOME + "/.claude.json"))["oauthAccount"]["emailAddress"]
+    except Exception: return None
 def sync(acc):
-    """Tokens refreshed by a running session (live item) -> back to the account's own item, so each keeps one valid login."""
+    """Tokens refreshed by a running session (live item) -> back to the account that OWNS them, so each keeps one valid login.
+    A session started before a switch keeps writing its old account's tokens into the live item: those must go to the old account
+    (never over the current one) and the live item is re-asserted with the current account's tokens."""
     cur = live_current()
     if not cur or cur not in acc: return
     live, own = kc_get(svc(LIVE)), kc_get(svc(acc[cur]))
-    if live and live != own:
+    if not live or live == own: return
+    who = owner_email(live)
+    if not who: return                                   # cannot tell whose tokens these are: touch nothing
+    owner = next((n for n, d in acc.items() if account_email(d) == who), None)
+    if owner is None: return
+    if owner == cur:
         kc_set(svc(acc[cur]), live); print(f"sync: refreshed tokens saved back to '{cur}'")
+    else:
+        kc_set(svc(acc[owner]), live); print(f"sync: stale session wrote '{owner}' tokens: saved to '{owner}', live restored to '{cur}'")
+        if own: kc_set(svc(LIVE), own)
 def atomic_write(path, data):
     tmp = path + ".tmp"; fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f: f.write(data)
@@ -130,6 +151,13 @@ elif cmd[0] == "login" and len(cmd) == 2 and cmd[1] in acc:
     if acc[cmd[1]]: os.makedirs(acc[cmd[1]], exist_ok=True); env[VAR] = acc[cmd[1]]
     else: env.pop(VAR, None)
     sys.exit(subprocess.call([claude_bin(), "auth", "login"], env=env, cwd="/tmp"))
+elif cmd[0] in ("check", "sync") and os.environ.get("SSH_CONNECTION") and not os.environ.get("CLAUDE_SWITCH_LOCAL") and sys.platform == "darwin":
+    via_agent(cmd[0])
+elif cmd[0] == "check":
+    for n, d in list(acc.items()) + [("(live)", LIVE)]:
+        t = kc_get(svc(d if n != "(live)" else LIVE))
+        try: o = json.loads(t)["claudeAiOauth"]; print(f"{n}: token ok, scade tra {(o['expiresAt']/1000 - time.time())/3600:.1f} h")
+        except Exception: print(f"{n}: nessun token nel Keychain")
 elif cmd[0] == "sync":
     sync(acc)
 elif cmd[0] == "serve-request":
