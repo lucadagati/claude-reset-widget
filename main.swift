@@ -165,6 +165,22 @@ func sshRun(_ sv: Server, _ cmd: String) -> String? {
     let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
     return p.terminationStatus == 0 ? String(data: d, encoding: .utf8) : nil
 }
+func sshRunRC(_ sv: Server, _ cmd: String) -> (Int32, String) {
+    var a = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+    if let k = sv.key { a += ["-i", NSString(string: k).expandingTildeInPath, "-o", "IdentitiesOnly=yes"] }
+    a += [(sv.user.map { $0 + "@" } ?? "") + sv.host, cmd]
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); p.arguments = a
+    let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+    do { try p.run() } catch { return (-1, "ssh: \(error)") }
+    let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+    return (p.terminationStatus, (String(data: d, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+}
+func notify(_ title: String, _ text: String) {
+    let esc = { (t: String) in t.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
+    let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    o.arguments = ["-e", "display notification \"\(esc(text))\" with title \"\(esc(title))\""]
+    try? o.run()
+}
 func switchCmd(_ sv: Server, _ args: String) -> String {
     (sv.sudo == true ? "sudo " : "") + (sv.switchPath ?? "/usr/local/bin/claude-switch-remote") + " \(args)"
 }
@@ -264,7 +280,8 @@ class App: NSObject, NSApplicationDelegate {
     @objc func switchRemote(_ s: NSMenuItem) {
         guard let name = s.representedObject as? String, let srv = remoteServer() else { return }
         DispatchQueue.global().async { [weak self] in
-            _ = sshRun(srv, switchCmd(srv, name))
+            let (rc, out) = sshRunRC(srv, switchCmd(srv, name))
+            if rc != 0 { notify("Switch su \(srv.name) fallito", String(out.suffix(200))) }
             DispatchQueue.main.async { self?.fetchRemote() }
         }
     }
@@ -494,7 +511,8 @@ class App: NSObject, NSApplicationDelegate {
     func pick(_ name: String) {
         switchClaudeApp(name, launchIfStopped: false)
         let it = NSMenuItem(); it.representedObject = name
-        if remoteServer() != nil { switchRemote(it) } else { switchAccount(it) }
+        if remoteServer() != nil { switchRemote(it) }
+        switchAccount(it)      // anche questo Mac: un clic aggiorna sia qui che sul server selezionato
     }
 
     @objc func openConfig() { NSWorkspace.shared.open(URL(fileURLWithPath: configPath)) }

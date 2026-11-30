@@ -4,8 +4,11 @@
   claude-switch <nome>          attiva l'account in VS Code (anche nelle sessioni gia' aperte)
   claude-switch sync            salva nell'account i token rinnovati dalle sessioni
   claude-switch login <nome>    login una tantum per l'account (poi non serve piu')
+  claude-switch install-agent   (macOS) installa il LaunchAgent che esegue gli switch richiesti via SSH
+Via SSH il Keychain non e' leggibile: lo switch scrive una richiesta (~/.claude-switch-request) che il LaunchAgent,
+dentro la sessione grafica, esegue; l'esito torna al chiamante.
 """
-import json, os, sys, glob, subprocess, shutil, hashlib, getpass
+import json, os, sys, glob, subprocess, shutil, hashlib, getpass, time
 HOME = os.path.expanduser("~")
 ACC = os.path.join(HOME, "ClaudeResetWidget", "accounts.json")
 SET = os.path.join(HOME, "Library/Application Support/Code/User/settings.json")
@@ -75,6 +78,44 @@ def use_live(name, acc):
     atomic_write(LIVE + "/.claude.json", json.dumps(li))
     atomic_write(LIVE + "/.current", name + "\n")
 
+REQ, RES = HOME + "/.claude-switch-request", HOME + "/.claude-switch-result"
+LABEL = "com.claude.switch-agent"
+def via_agent(name):
+    """SSH session: the Keychain is locked here -> ask the LaunchAgent (GUI session) to do the switch and wait for it."""
+    plist = HOME + f"/Library/LaunchAgents/{LABEL}.plist"
+    if not os.path.exists(plist): sys.exit("LaunchAgent mancante: esegui in locale `claude-switch install-agent` (serve per switch via SSH)")
+    try: os.remove(RES)
+    except OSError: pass
+    atomic_write(REQ, name + "\n")
+    for _ in range(100):
+        time.sleep(0.2)
+        if os.path.exists(RES):
+            rc, _, out = open(RES).read().partition("\n"); print(out.strip()); sys.exit(int(rc or 1))
+    sys.exit("LaunchAgent non risponde (nessuno e' collegato alla sessione grafica del Mac?)")
+def serve_request():
+    try: name = open(REQ).read().strip(); os.remove(REQ)
+    except OSError: return
+    r = subprocess.run([sys.argv[0], name], capture_output=True, text=True, env=dict(os.environ, CLAUDE_SWITCH_LOCAL="1"))
+    atomic_write(RES, f"{r.returncode}\n{(r.stdout + r.stderr).strip()}\n")
+def install_agent():
+    plist = HOME + f"/Library/LaunchAgents/{LABEL}.plist"
+    os.makedirs(os.path.dirname(plist), exist_ok=True)
+    open(plist, "w").write(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{LABEL}</string>
+<key>ProgramArguments</key><array><string>{os.path.realpath(sys.argv[0])}</string><string>serve-request</string></array>
+<key>WatchPaths</key><array><string>{REQ}</string></array>
+<key>RunAtLoad</key><false/>
+</dict></plist>
+""")
+    open(REQ, "a").close(); os.remove(REQ)   # WatchPaths needs the path to be creatable; nothing else to prepare
+    dom = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", dom, plist], capture_output=True)
+    r = subprocess.run(["launchctl", "bootstrap", dom, plist], capture_output=True, text=True)
+    if r.returncode: sys.exit(f"launchctl bootstrap fallito: {r.stderr.strip()} (esegui il comando da Terminal sul Mac, non via SSH)")
+    print("LaunchAgent installato:", plist)
+
 def claude_bin():
     c = sorted(glob.glob(HOME + "/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"))
     return shutil.which("claude") or (c[-1] if c else sys.exit("binario claude non trovato"))
@@ -91,6 +132,12 @@ elif cmd[0] == "login" and len(cmd) == 2 and cmd[1] in acc:
     sys.exit(subprocess.call([claude_bin(), "auth", "login"], env=env, cwd="/tmp"))
 elif cmd[0] == "sync":
     sync(acc)
+elif cmd[0] == "serve-request":
+    serve_request()
+elif cmd[0] == "install-agent":
+    install_agent()
+elif cmd[0] in acc and os.environ.get("SSH_CONNECTION") and not os.environ.get("CLAUDE_SWITCH_LOCAL") and sys.platform == "darwin":
+    via_agent(cmd[0])
 elif cmd[0] in acc:
     s = load(); d = acc[cmd[0]]
     use_live(cmd[0], acc)
