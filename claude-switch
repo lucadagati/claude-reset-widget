@@ -75,12 +75,13 @@ def sync(acc):
     if not live or live == own: return
     who = owner_email(live)
     if not who: return                                   # cannot tell whose tokens these are: touch nothing
-    owner = next((n for n, d in acc.items() if account_email(d) == who), None)
-    if owner is None: return
+    cands = [n for n, d in acc.items() if account_email(d) == who]
+    if not cands: return
+    owner = cur if cur in cands else cands[0]            # two slots with the same identity: the active one wins, never bounce tokens
     if owner == cur:
         kc_set(svc(acc[cur]), live); print(f"sync: refreshed tokens saved back to '{cur}'")
     else:
-        kc_set(svc(acc[owner]), live); print(f"sync: stale session wrote '{owner}' tokens: saved to '{owner}', live restored to '{cur}'")
+        kc_set(svc(acc[owner]), live); print(f"sync: stale session wrote '{owner}' tokens: saved to '{owner}'" + (f", live restored to '{cur}'" if own else ""))
         if own: kc_set(svc(LIVE), own)
 def atomic_write(path, data):
     tmp = path + ".tmp"; fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
