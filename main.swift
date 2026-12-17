@@ -574,39 +574,51 @@ class App: NSObject, NSApplicationDelegate {
         try? o.run()
     }
 
+    // Apre Terminal per il login una tantum dell'account su questo Mac
+    func openLocalLogin(_ name: String) {
+        let script = NSString(string: "~/ClaudeResetWidget/claude-switch").expandingTildeInPath
+        let osa = "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"\(script) login \(name)\""
+        let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); o.arguments = ["-e", osa]
+        try? o.run()
+    }
+    // Esegue claude-switch su questo Mac (bloccante: chiamare fuori dal main thread). -> (codice, output)
+    func runLocalSwitch(_ name: String) -> (Int32, String) {
+        let script = NSString(string: "~/ClaudeResetWidget/claude-switch").expandingTildeInPath
+        let p = Process(); p.executableURL = URL(fileURLWithPath: script); p.arguments = [name]
+        let pipe = Pipe(); p.standardError = pipe; p.standardOutput = pipe
+        do { try p.run() } catch { return (-1, "claude-switch non avviabile: \(error.localizedDescription)") }
+        let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        return (p.terminationStatus, (String(data: d, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     @objc func switchAccount(_ s: NSMenuItem) {
         guard let name = s.representedObject as? String else { return }
-        let script = NSString(string: "~/ClaudeResetWidget/claude-switch").expandingTildeInPath
         DispatchQueue.global().async { [weak self] in
-            let p = Process(); p.executableURL = URL(fileURLWithPath: script); p.arguments = [name]
-            let pipe = Pipe(); p.standardError = pipe; p.standardOutput = pipe
-            try? p.run(); _ = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
-            if p.terminationStatus != 0 {
-                // non ancora autenticato: apre Terminal per il login una tantum
-                let cmd = "\(script) login \(name)"
-                let osa = "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"\(cmd)\""
-                let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); o.arguments = ["-e", osa]
-                try? o.run()
-            }
-            DispatchQueue.main.async { self?.refresh() }
+            guard let self = self else { return }
+            if self.runLocalSwitch(name).0 != 0 { self.openLocalLogin(name) }   // non ancora autenticato: login una tantum
+            DispatchQueue.main.async { self.refresh() }
         }
     }
 
-    // Quit the Claude app (if running) and reopen it with the profile of the given account.
-    // launchIfStopped = false: when the app is not running nothing is launched (the choice is not forced on you).
+    // Chiude l'app Claude (se aperta) e la riapre con il profilo dell'account. Bloccante.
+    // launchIfStopped = false: se l'app non e' aperta non la lancia. -> true se l'app e' stata riaperta
+    @discardableResult func switchClaudeAppSync(_ dir: String, launchIfStopped: Bool) -> Bool {
+        let running = claudeAppProcesses()
+        if running.isEmpty && !launchIfStopped { return false }
+        if running.contains(where: { $0.1 == dir }) { return false }            // gia' su questo account
+        running.forEach { kill($0.0, SIGTERM) }
+        for _ in 0..<40 { if claudeAppProcesses().isEmpty { break }; Thread.sleep(forTimeInterval: 0.25) }
+        let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        o.arguments = ["-n", "-a", "Claude", "--args", "--user-data-dir=" + dir]
+        try? o.run(); o.waitUntilExit()
+        return o.terminationStatus == 0
+    }
     func switchClaudeApp(_ name: String, launchIfStopped: Bool) {
         guard let a = loadAccounts().first(where: { $0.name == name }) else { return }
         let dir = appProfileDir(a)
-        DispatchQueue.global().async {
-            let running = claudeAppProcesses()
-            if running.isEmpty && !launchIfStopped { return }
-            if running.contains(where: { $0.1 == dir }) { return }            // already on this account
-            running.forEach { kill($0.0, SIGTERM) }
-            for _ in 0..<40 { if claudeAppProcesses().isEmpty { break }; Thread.sleep(forTimeInterval: 0.25) }
-            let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            o.arguments = ["-n", "-a", "Claude", "--args", "--user-data-dir=" + dir]
-            try? o.run()
-            DispatchQueue.main.async { [weak self] in self?.refresh(fetch: false) }
+        DispatchQueue.global().async { [weak self] in
+            self?.switchClaudeAppSync(dir, launchIfStopped: launchIfStopped)
+            DispatchQueue.main.async { self?.refresh(fetch: false) }
         }
     }
     @objc func openClaudeApp(_ s: NSMenuItem) {
@@ -614,12 +626,37 @@ class App: NSObject, NSApplicationDelegate {
         switchClaudeApp(n, launchIfStopped: true)
     }
 
-    // Clic su una scheda = stessa azione di "Account VS Code -> nome"
+    // Clic su una scheda: switch in sequenza, ogni passo solo se il precedente e' riuscito.
+    //   1. server selezionato (se fa switch remoto)  2. questo Mac (VS Code)  3. app Claude, solo se gia' aperta
+    // Se un passo fallisce i successivi non partono, cosi' Mac e server non restano su account diversi; una sola notifica.
+    var picking = false
     func pick(_ name: String) {
-        switchClaudeApp(name, launchIfStopped: false)
-        let it = NSMenuItem(); it.representedObject = name
-        if remoteServer() != nil { switchRemote(it) }
-        switchAccount(it)      // anche questo Mac: un clic aggiorna sia qui che sul server selezionato
+        guard !picking else { return }          // un clic alla volta
+        picking = true
+        let srv = remoteServer()
+        let dir = loadAccounts().first(where: { $0.name == name }).map(appProfileDir)
+        DispatchQueue.global().async { [weak self] in
+            guard let self = self else { return }
+            var problem: String? = nil
+            if let srv = srv {
+                let (rc, out) = sshRunRC(srv, switchCmd(srv, name))
+                if rc != 0 { problem = "\(srv.name): \(shortErr(out, rc)). Nessuna modifica sul Mac." }
+            }
+            if problem == nil {
+                let (rc, out) = self.runLocalSwitch(name)
+                if rc != 0 {
+                    problem = "Mac: \(shortErr(out, rc))" + (srv != nil ? " (il server e' gia' su \(name))" : "") + ". Apro il login."
+                    self.openLocalLogin(name)
+                }
+            }
+            if problem == nil, let dir = dir { self.switchClaudeAppSync(dir, launchIfStopped: false) }
+            if let p = problem { notify("Switch a \(name) non completato", p) }
+            DispatchQueue.main.async {
+                self.picking = false
+                self.nextTry["remote"] = nil
+                self.refresh()
+            }
+        }
     }
 
     @objc func openConfig() { NSWorkspace.shared.open(URL(fileURLWithPath: configPath)) }
