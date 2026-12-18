@@ -8,3 +8,6 @@ usage_host.txt
 !docs/*.png
 servers.json
 server_selected.txt
+*.bak-*
+*.old
+*.prev*
