@@ -147,6 +147,7 @@ struct Server: Decodable {
     let sudo: Bool?                           // run claude-switch-remote through sudo
     let remoteSwitch: Bool?                   // card clicks switch the account ON this server
     let buongiorno: Bool?                     // this server runs Buongiorno: usage is always read from it
+    let usageDir: String?                     // Buongiorno usage folder on that server (default /var/lib/buongiorno/usage)
     let switchPath: String?                   // path of claude-switch-remote on the server
 }
 let serversPath = NSString(string: "~/ClaudeResetWidget/servers.json").expandingTildeInPath
@@ -201,6 +202,10 @@ func notify(_ title: String, _ text: String) {
     let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
     o.arguments = ["-e", "display notification \"\(esc(text))\" with title \"\(esc(title))\""]
     try? o.run()
+}
+// Dopo uno switch riuscito: le sessioni Claude Code gia' aperte restano legate all'account con cui sono iniziate
+func notifySwitched(_ name: String, _ whereTo: String) {
+    notify("Account \(name) attivo \(whereTo)", "Vale per le nuove sessioni Claude Code: quelle gia' aperte restano sull'account precedente. Aprine una nuova.")
 }
 func switchCmd(_ sv: Server, _ args: String) -> String {
     (sv.sudo == true ? "sudo " : "") + (sv.switchPath ?? "/usr/local/bin/claude-switch-remote") + " \(args)"
@@ -259,7 +264,7 @@ class App: NSObject, NSApplicationDelegate {
         guard let srv = usageServer(), due("usage") else { return }
         busy.insert("usage")
         DispatchQueue.global().async { [weak self] in
-            let r = sshExec(srv, "grep -H '' /var/lib/buongiorno/usage/*.json")
+            let r = sshExec(srv, "grep -H '' \(srv.usageDir ?? "/var/lib/buongiorno/usage")/*.json")
             var res: [String: Usage] = [:]
             if r.rc == 0 {
                 for line in r.out.split(separator: "\n") {
@@ -326,7 +331,7 @@ class App: NSObject, NSApplicationDelegate {
         guard let name = s.representedObject as? String, let srv = remoteServer() else { return }
         DispatchQueue.global().async { [weak self] in
             let (rc, out) = sshRunRC(srv, switchCmd(srv, name))
-            if rc != 0 { notify("Switch su \(srv.name) fallito", String(out.suffix(200))) }
+            if rc != 0 { notify("Switch su \(srv.name) fallito", String(out.suffix(200))) } else { notifySwitched(name, "su \(srv.name)") }
             DispatchQueue.main.async { self?.nextTry["remote"] = nil; self?.fetchRemote() }
         }
     }
@@ -596,6 +601,7 @@ class App: NSObject, NSApplicationDelegate {
         DispatchQueue.global().async { [weak self] in
             guard let self = self else { return }
             if self.runLocalSwitch(name).0 != 0 { self.openLocalLogin(name) }   // non ancora autenticato: login una tantum
+            else { notifySwitched(name, "sul Mac") }
             DispatchQueue.main.async { self.refresh() }
         }
     }
@@ -651,6 +657,7 @@ class App: NSObject, NSApplicationDelegate {
             }
             if problem == nil, let dir = dir { self.switchClaudeAppSync(dir, launchIfStopped: false) }
             if let p = problem { notify("Switch a \(name) non completato", p) }
+            else { notifySwitched(name, srv.map { "sul Mac e su \($0.name)" } ?? "sul Mac") }
             DispatchQueue.main.async {
                 self.picking = false
                 self.nextTry["remote"] = nil

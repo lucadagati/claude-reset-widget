@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """claude-switch: cambia l'account Claude usato dall'estensione VS Code.
   claude-switch list            elenca gli account e quello attivo
-  claude-switch <nome>          attiva l'account in VS Code (anche nelle sessioni gia' aperte)
+  claude-switch <nome>          attiva l'account in VS Code per le NUOVE sessioni (quelle gia' aperte restano legate all'account con cui sono iniziate)
   claude-switch sync            salva nell'account i token rinnovati dalle sessioni
   claude-switch login <nome>    login una tantum per l'account (poi non serve piu')
   claude-switch install-agent   (macOS) installa il LaunchAgent che esegue gli switch richiesti via SSH
@@ -34,7 +34,8 @@ def load():
 
 # ---- Live switching on macOS: credentials live in the Keychain, one item per config dir ----
 # Service name = "Claude Code-credentials" (default ~/.claude) or "...-<sha256(dir)[:8]>". VS Code is pointed once at
-# ~/.claude-live; switching copies the chosen account's Keychain item into the live item, which running sessions re-read.
+# ~/.claude-live; switching copies the chosen account's Keychain item into the live item.
+# Claude Code binds a session to the account it started with: after a switch, open sessions refuse to continue; start a new one.
 def svc(d):
     return "Claude Code-credentials" + ("-" + hashlib.sha256(d.encode()).hexdigest()[:8] if d else "")
 def kc_get(service):
@@ -185,6 +186,6 @@ elif cmd[0] in acc:
     ev = [e for e in s.get("claudeCode.environmentVariables", []) if e.get("name") != VAR] + [{"name": VAR, "value": LIVE}]
     s["claudeCode.environmentVariables"] = ev
     json.dump(s, open(SET, "w"), indent=4)
-    print(f"Account attivo: {cmd[0]}  (le sessioni aperte lo usano dalla prossima richiesta; la prima volta ricarica la finestra VS Code)")
+    print(f"Account attivo: {cmd[0]}  (vale per le nuove sessioni: quelle gia' aperte restano sull'account precedente, aprine una nuova; la prima volta ricarica la finestra VS Code)")
 else:
     sys.exit(__doc__)

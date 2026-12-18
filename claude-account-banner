@@ -45,7 +45,7 @@ def identify():
     return "?", "fixed"
 
 def line(name, mode):
-    tail = "live" if mode == "live" else "fixed until a new session / fisso fino a nuova sessione"
+    tail = "live: applies to new sessions / vale per le nuove sessioni" if mode == "live" else "fixed until a new session / fisso fino a nuova sessione"
     return f"\U0001F511 Tokens in use / Token in uso: {name} · {tail}"
 
 def hook():
